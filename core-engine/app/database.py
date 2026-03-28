@@ -9,7 +9,7 @@ from sqlalchemy import (
     Column, String, Boolean, DateTime, Integer, Float, Enum as SAEnum,
     ForeignKey, text, JSON, ARRAY
 )
-from sqlalchemy.dialects.postgresql import UUID, INET, JSONB
+from sqlalchemy.dialects.postgresql import UUID, INET, JSONB, ENUM as PG_ENUM
 import uuid
 from datetime import datetime
 
@@ -65,7 +65,7 @@ class UserORM(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     email = Column(String(255), unique=True, nullable=False)
     hashed_password = Column(String(255), nullable=False)
-    role = Column(String(20), nullable=False, default="viewer")
+    role = Column(PG_ENUM('admin', 'operator', 'viewer', name='user_role', create_type=False), nullable=False, default="viewer")
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
@@ -78,8 +78,8 @@ class SessionORM(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     jwt_jti = Column(String(255), unique=True, nullable=False)
     config_snapshot = Column(JSONB, nullable=False)
-    status = Column(String(20), nullable=False, default="active")
-    quantum_mode = Column(String(20), nullable=False)
+    status = Column(PG_ENUM('active', 'degraded', 'closed', 'suspended', name='session_status', create_type=False), nullable=False, default="active")
+    quantum_mode = Column(PG_ENUM('mock', 'sim', 'hardware', name='quantum_mode', create_type=False), nullable=False)
     fallback_streak = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
     expires_at = Column(DateTime(timezone=True), nullable=False)
@@ -98,7 +98,7 @@ class RoutingEventORM(Base):
     isolation_db = Column(Float, nullable=False)
     loss_db = Column(Float, nullable=False)
     confidence = Column(Float, nullable=False)
-    mode = Column(String(20), nullable=False)
+    mode = Column(PG_ENUM('hybrid', 'fallback', 'rule_based', name='routing_mode', create_type=False), nullable=False)
     latency_ms = Column(Float, nullable=False)
     sigma_real = Column(ARRAY(Float), nullable=False)
     sigma_imag = Column(ARRAY(Float), nullable=False)
@@ -150,8 +150,8 @@ class AlertORM(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     session_id = Column(UUID(as_uuid=True), ForeignKey("sessions.id"))
-    alert_type = Column(String(50), nullable=False)
-    severity = Column(String(20), nullable=False)
+    alert_type = Column(PG_ENUM('state_divergence', 'fallback_streak', 'inference_timeout', 'noise_spike', 'config_asymmetry_violated', 'stream_lag', name='alert_type', create_type=False), nullable=False)
+    severity = Column(PG_ENUM('info', 'warning', 'critical', name='alert_severity', create_type=False), nullable=False)
     message = Column(String, nullable=False)
     threshold_value = Column(Float)
     actual_value = Column(Float)
