@@ -1,0 +1,132 @@
+version: "3.9"
+
+services:
+  # ───────────────────────────────────────────────────────────────
+  # DATA LAYER — PostgreSQL + TimescaleDB
+  # ───────────────────────────────────────────────────────────────
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    container_name: qrne-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-qrne_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-qrne_secret_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-qrne_x}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qrne_admin -d qrne_x"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ───────────────────────────────────────────────────────────────
+  # CACHE / BUS LAYER — Redis
+  # ───────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: qrne-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: >
+      redis-server
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --appendonly yes
+      --requirepass ${REDIS_PASSWORD:-qrne_redis_2026}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-qrne_redis_2026}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ───────────────────────────────────────────────────────────────
+  # CORE ENGINE — FastAPI (Python)
+  # ───────────────────────────────────────────────────────────────
+  core-engine:
+    build:
+      context: ./core-engine
+      dockerfile: Dockerfile
+    container_name: qrne-core-engine
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-qrne_admin}:${POSTGRES_PASSWORD:-qrne_secret_2026}@postgres:5432/${POSTGRES_DB:-qrne_x}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-qrne_redis_2026}@redis:6379/0
+      JWT_PUBLIC_KEY_PATH: /app/keys/public.pem
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
+      ONNX_MODEL_PATH: /app/models/router_model.onnx
+      CONFIDENCE_THRESHOLD: ${CONFIDENCE_THRESHOLD:-0.75}
+      MAX_NORM: ${MAX_NORM:-10.0}
+    volumes:
+      - ./core-engine:/app
+      - ./keys:/app/keys:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # ───────────────────────────────────────────────────────────────
+  # EDGE GATEWAY — Node.js
+  # ───────────────────────────────────────────────────────────────
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: qrne-gateway
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      CORE_ENGINE_URL: http://core-engine:8000
+      REDIS_URL: redis://:${REDIS_PASSWORD:-qrne_redis_2026}@redis:6379/0
+      JWT_PUBLIC_KEY_PATH: /app/keys/public.pem
+      RATE_LIMIT_WINDOW_MS: 60000
+      RATE_LIMIT_MAX_SIGNAL: 500
+      RATE_LIMIT_MAX_SESSION: 10
+      RATE_LIMIT_MAX_LOGIN: 5
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      NODE_ENV: ${NODE_ENV:-development}
+    volumes:
+      - ./gateway:/app
+      - /app/node_modules
+      - ./keys:/app/keys:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+      core-engine:
+        condition: service_started
+
+  # ───────────────────────────────────────────────────────────────
+  # CLIENT DASHBOARD — React (Vite dev server)
+  # ───────────────────────────────────────────────────────────────
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    container_name: qrne-dashboard
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_URL: http://localhost:3000
+      VITE_WS_URL: ws://localhost:3000
+    volumes:
+      - ./dashboard:/app
+      - /app/node_modules
+    depends_on:
+      - gateway
+
+volumes:
+  postgres_data:
+  redis_data:
