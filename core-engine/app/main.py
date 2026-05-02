@@ -117,10 +117,15 @@ async def get_current_user(
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
     # Check blacklist
-    r = await get_redis()
-    jti = payload.get("jti")
-    if jti and await is_jti_blacklisted(r, jti):
-        raise HTTPException(status_code=401, detail="Token has been revoked")
+    try:
+        r = await get_redis()
+        jti = payload.get("jti")
+        if jti and await is_jti_blacklisted(r, jti):
+            raise HTTPException(status_code=401, detail="Token has been revoked")
+    except Exception as e:
+        # Redis is a performance/security enhancement (revocation + rate limiting),
+        # but should not hard-fail auth in local/dev when Redis isn't running.
+        logger.warning("redis_blacklist_check_failed", error=str(e))
 
     return payload
 

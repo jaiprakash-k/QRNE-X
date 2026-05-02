@@ -71,6 +71,7 @@ const redisStream = new Redis(REDIS_URL, {
 redis.on('connect', () => console.log('✓ Redis connected (main)'));
 redis.on('error', (err) => console.error('✗ Redis error:', err.message));
 redisStream.on('connect', () => console.log('✓ Redis connected (stream reader)'));
+redisStream.on('error', (err) => console.error('✗ Redis error (stream reader):', err.message));
 
 // ================================================================
 // In-Memory Rate Limiter (syncs with Redis periodically)

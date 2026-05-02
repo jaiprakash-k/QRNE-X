@@ -5,7 +5,16 @@
 
 -- Enable required extensions
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- TimescaleDB is optional for local development (plain Postgres works too).
+DO $$
+BEGIN
+    CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE NOTICE 'TimescaleDB extension not available; skipping TimescaleDB features.';
+END $$;
 
 -- ============================================================
 -- ENUM TYPES
@@ -99,7 +108,14 @@ CREATE TABLE routing_events (
 );
 
 -- Convert to TimescaleDB hypertable (1-hour chunks)
-SELECT create_hypertable('routing_events', 'event_time', chunk_time_interval => INTERVAL '1 hour');
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+        PERFORM create_hypertable('routing_events', 'event_time', chunk_time_interval => INTERVAL '1 hour');
+    ELSE
+        RAISE NOTICE 'TimescaleDB not installed; routing_events will remain a regular table.';
+    END IF;
+END $$;
 
 CREATE INDEX idx_events_session_time ON routing_events (session_id, event_time DESC);
 CREATE INDEX idx_events_fallback ON routing_events (session_id, event_time) WHERE mode = 'fallback';
@@ -255,32 +271,38 @@ CREATE INDEX idx_alerts_unresolved ON alerts (resolved) WHERE resolved = false;
 -- CONTINUOUS AGGREGATE: 5-min rolling avg isolation per session
 -- ============================================================
 
-CREATE MATERIALIZED VIEW routing_events_5min
-WITH (timescaledb.continuous) AS
-SELECT
-    time_bucket('5 minutes', event_time) AS bucket,
-    session_id,
-    AVG(isolation_db) AS avg_isolation_db,
-    AVG(loss_db) AS avg_loss_db,
-    AVG(confidence) AS avg_confidence,
-    COUNT(*) AS event_count,
-    SUM(CASE WHEN mode = 'fallback' THEN 1 ELSE 0 END) AS fallback_count
-FROM routing_events
-GROUP BY bucket, session_id
-WITH NO DATA;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+        EXECUTE $sql$
+            CREATE MATERIALIZED VIEW routing_events_5min
+            WITH (timescaledb.continuous) AS
+            SELECT
+                time_bucket('5 minutes', event_time) AS bucket,
+                session_id,
+                AVG(isolation_db) AS avg_isolation_db,
+                AVG(loss_db) AS avg_loss_db,
+                AVG(confidence) AS avg_confidence,
+                COUNT(*) AS event_count,
+                SUM(CASE WHEN mode = 'fallback' THEN 1 ELSE 0 END) AS fallback_count
+            FROM routing_events
+            GROUP BY bucket, session_id
+            WITH NO DATA;
+        $sql$;
 
--- Refresh policy: refresh data older than 10 minutes every 5 minutes
-SELECT add_continuous_aggregate_policy('routing_events_5min',
-    start_offset    => INTERVAL '1 hour',
-    end_offset      => INTERVAL '10 minutes',
-    schedule_interval => INTERVAL '5 minutes'
-);
+        -- Refresh policy: refresh data older than 10 minutes every 5 minutes
+        PERFORM add_continuous_aggregate_policy('routing_events_5min',
+            start_offset       => INTERVAL '1 hour',
+            end_offset         => INTERVAL '10 minutes',
+            schedule_interval  => INTERVAL '5 minutes'
+        );
 
--- ============================================================
--- RETENTION POLICY: drop chunks older than 90 days
--- ============================================================
-
-SELECT add_retention_policy('routing_events', INTERVAL '90 days');
+        -- RETENTION POLICY: drop chunks older than 90 days
+        PERFORM add_retention_policy('routing_events', INTERVAL '90 days');
+    ELSE
+        RAISE NOTICE 'TimescaleDB not installed; skipping continuous aggregates and retention policy.';
+    END IF;
+END $$;
 
 -- ============================================================
 -- SEED: Default admin user (password: admin123 — change in production!)
